@@ -1,0 +1,186 @@
+name: DPRO GYM calendar day week month R2
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dpro-gym-calendar-r2.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: dpro-gym-calendar-r2
+  cancel-in-progress: false
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Guard existing owner demo and patch calendar only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/gym_cal_r2
+          cat > /tmp/gym_cal_r2/calendar.html <<'GYM_CAL_R2_0'
+          <section class="view" id="view-calendar"><div class="page-head"><div><h2>予約カレンダー</h2><p class="sub">日・週・月で予約を確認。日付を選ぶと下に詳細が表示されます。</p></div><div class="page-actions"><button class="btn btn-soft" type="button" onclick="window.print()">印刷</button></div></div><div class="card gym-cal-card"><div class="gym-cal-controls"><div class="gym-cal-nav"><button id="gymPrev" class="btn btn-soft" type="button" onclick="gymShift(-1)">← 前月</button><button class="btn btn-blue" type="button" onclick="gymToday()">今日</button><button id="gymNext" class="btn btn-soft" type="button" onclick="gymShift(1)">次月 →</button></div><div class="gym-mode-controls" role="group" aria-label="カレンダー表示"><button class="btn" type="button" data-gym-mode="day" aria-pressed="false" onclick="gymSetMode('day')">日</button><button class="btn" type="button" data-gym-mode="week" aria-pressed="false" onclick="gymSetMode('week')">週</button><button class="btn" type="button" data-gym-mode="month" aria-pressed="true" onclick="gymSetMode('month')">月</button></div><label class="gym-date-picker">日付指定<input type="date" id="gymDatePick" onchange="gymSelect(this.value)"></label></div><h3 class="gym-period" id="gymMonthLabel"></h3><div class="gym-calendar" id="gymCalendarGrid" aria-label="予約カレンダー"></div><p class="sub gym-cal-legend">青枠：今日 ／ 緑：選択日 ／ 赤：要対応 ／ グレー：休業日（予約不可）</p></div><div class="card gym-cal-card"><h3 id="gymSelectedLabel">選択日の予約詳細</h3><p class="sub" id="gymSelectedSummary"></p><div class="gym-cal-nav"><button class="btn btn-blue" type="button" id="gymCalendarBook" onclick="gymBookSelected()" disabled>この日の電話・店頭予約</button><button class="btn btn-soft" type="button" id="gymCalendarList" onclick="gymOpenDay(gymSelected)">予約一覧・受付操作へ</button></div><div id="gymCalendarDetail" class="gym-detail-grid"></div><p class="sub">取消・未来店も詳細に表示。受付・セッション記録などの操作は予約一覧から行えます。</p></div></section>
+          GYM_CAL_R2_0
+          cat > /tmp/gym_cal_r2/calendar.css <<'GYM_CAL_R2_1'
+          /* GYM CALENDAR R2: day / week / month, selected-day detail */
+          .gym-cal-card{min-width:0;max-width:100%}.gym-cal-controls,.gym-cal-nav,.gym-mode-controls{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.gym-cal-controls{justify-content:space-between;margin-bottom:12px}.gym-cal-nav .btn,.gym-mode-controls .btn{min-height:42px}.gym-mode-controls .btn{min-width:47px;background:#f1f5f9;color:#182235;border:1px solid #cbd5e1}.gym-mode-controls .btn[aria-pressed=true]{background:#087a55;color:#fff;border-color:#087a55}.gym-period{margin:8px 0 14px;overflow-wrap:anywhere}.gym-date-picker{display:flex;align-items:center;gap:5px;max-width:100%;font-size:.8rem}.gym-date-picker input{min-width:0;max-width:100%;width:auto}.gym-selected{background:#e4f5ed!important;border:2px solid #087a55!important}.gym-selected.gym-current{box-shadow:inset 0 0 0 2px #2563eb}.gym-selected.gym-closed{background:#e5e7eb!important}.gym-week-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}.gym-weekcol{min-width:0;min-height:120px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;padding:5px}.gym-weekpick{width:100%;min-width:0;border:0;background:transparent;color:#182235;display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:4px;font-size:.82rem;text-align:left;overflow-wrap:anywhere}.gym-weekpick span,.gym-weekpick small{font-size:.74rem}.gym-weekrows,.gym-detail-grid{display:grid;gap:6px;margin-top:7px;min-width:0}.gym-mini{min-width:0;padding:7px;border:1px solid #d6dfeb;border-left:3px solid #2563eb;border-radius:6px;background:#fff;color:#182235;display:grid;gap:2px;overflow-wrap:anywhere;font-size:.8rem;line-height:1.4}.gym-mini span,.gym-mini small{font-size:.74rem}.gym-mini-pending{border-left-color:#b42318;background:#fff6f2}.gym-mini-inactive{border-left-color:#94a3b8;color:#52657b;background:#f1f5f9}.gym-empty{font-size:.8rem;color:#617086;padding:4px}.gym-day-grid{display:grid;gap:4px}.gym-slot{display:grid;grid-template-columns:70px minmax(0,1fr);gap:8px;align-items:start;padding:6px 0;border-bottom:1px solid #d6dfeb}.gym-slot>strong{font-size:.86rem;padding:5px}.gym-slot>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:5px;min-width:0}.gym-detail-grid{grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));margin-bottom:10px}.gym-cal-card .btn:disabled{opacity:.5;cursor:not-allowed}.gym-cal-legend{margin-top:10px}
+          @media(max-width:1100px){.gym-week-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(max-width:760px){.gym-week-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.gym-cal-controls{align-items:flex-start;justify-content:flex-start}.gym-mode-controls{order:-1;width:100%}.gym-mode-controls .btn{flex:1}.gym-slot{grid-template-columns:55px minmax(0,1fr)}.gym-cal-nav .btn{font-size:.8rem;max-width:100%;white-space:normal}.gym-weekcol{min-height:90px}.gym-date-picker input{width:145px}.gym-cal-legend{overflow-wrap:anywhere}}@media print{.gym-cal-controls,.gym-cal-nav,#view-calendar .page-actions{display:none!important}.gym-week-grid{grid-template-columns:repeat(7,minmax(0,1fr))}.gym-mini,.gym-weekcol,.gym-slot{break-inside:avoid}}
+          GYM_CAL_R2_1
+          cat > /tmp/gym_cal_r2/calendar.js <<'GYM_CAL_R2_2'
+          // GYM R2: selected date is retained when switching month/week/day.
+          let gymSelected=todayYmd(),gymMode='month',gymCalendarEpoch=0,gymBack='today',gymCalSettings=null;
+          const gymViews=['today','calendar','reservations','customers','trials','followups','inquiries','settings','history','trainers','system','guide'];
+          const gymModes=['day','week','month'],gymLabels={day:'日',week:'週',month:'月'};
+          const gymWeekdays=['日','月','火','水','木','金','土'];
+          function gymDate(y,m,d){return `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;}
+          function gymWeekday(d){return new Date(d+'T12:00:00Z').getUTCDay();}
+          function gymLast(d){const [y,m]=d.split('-').map(Number);return new Date(Date.UTC(y,m,0)).getUTCDate();}
+          function gymPeriod(d,mode){if(mode==='day')return [d,d];if(mode==='week'){const first=addDaysYmd(d,-gymWeekday(d));return [first,addDaysYmd(first,6)];}return [d.slice(0,7)+'-01',d.slice(0,7)+'-'+String(gymLast(d)).padStart(2,'0')];}
+          function gymShiftDate(d,mode,n){if(mode!=='month')return addDaysYmd(d,n*(mode==='week'?7:1));const [y,m,day]=d.split('-').map(Number),a=new Date(Date.UTC(y,m-1+n,1)),first=gymDate(a.getUTCFullYear(),a.getUTCMonth()+1,1);return first.slice(0,8)+String(Math.min(day,gymLast(first))).padStart(2,'0');}
+          function gymClosed(d,s){return (s.weekly_closed_days||[]).map(Number).includes(gymWeekday(d))||(s.special_closed_dates||[]).includes(d);}
+          function gymActive(r){return !['cancelled','no_show'].includes(r.status);}
+          function gymPending(r){return ['requested','change_requested','cancel_requested'].includes(r.status);}
+          function gymRows(rows,d){return rows.filter(r=>String(r.start_at).slice(0,10)===d).sort((a,b)=>a.start_at.localeCompare(b.start_at));}
+          function gymTimeSlots(s,rows){const min=t=>{const a=String(t||'').slice(0,5).split(':').map(Number);return a.length===2&&Number.isFinite(a[0])&&Number.isFinite(a[1])?a[0]*60+a[1]:NaN;};let a=min(s.open_time),b=min(s.close_time),out=[];if(!Number.isFinite(a)||!Number.isFinite(b)||a<0||b>1440||a>=b){a=540;b=1140;}for(let n=a;n<b;n+=30)out.push(String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0'));return [...new Set([...out,...rows.map(r=>String(r.start_at).slice(11,16))])].sort();}
+          function gymMini(r){const st=statusInfo(r.status);return `<div class="gym-mini ${gymPending(r)?'gym-mini-pending':''} ${gymActive(r)?'':'gym-mini-inactive'}"><strong>${esc(String(r.start_at).slice(11,16))} ${esc(r.customer?.full_name||'会員未取得')}</strong><span>${esc(serviceName(r.service_code))} / ${esc(trainerName(r.trainer_code))}</span><small>${esc(st.label)}</small></div>`;}
+          function gymSelect(d){if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||Number.isNaN(Date.parse(d+'T12:00:00Z')))return;gymSelected=d;return gymCalendar();}
+          function gymSetMode(mode){if(!gymModes.includes(mode))return;gymMode=mode;return gymCalendar();}
+          function gymShift(n){return gymSelect(gymShiftDate(gymSelected,gymMode,n));}
+          function gymToday(){return gymSelect(todayYmd());}
+          function gymOpenDay(date){valSet('reservationFrom',date);valSet('reservationTo',date);valSet('reservationStatusFilter','');showView('reservations');}
+          async function gymBookSelected(){if(!gymCalSettings||gymSelected<todayYmd()||gymClosed(gymSelected,gymCalSettings))return;valSet('bookingDate',gymSelected);await openPhoneBooking();}
+          function gymCalendarBody(rows,s,from,to){const t=todayYmd(),selected=gymSelected,summary=d=>{const active=gymRows(rows,d).filter(gymActive),pending=active.filter(gymPending).length;return {active,pending,closed:gymClosed(d,s)};},classes=d=>`${d===t?'gym-current ':''}${d===selected?'gym-selected ':''}${gymClosed(d,s)?'gym-closed':''}`;
+           if(gymMode==='month'){const headers=gymWeekdays.map(x=>`<span class="gym-week">${x}</span>`);let cells=Array(gymWeekday(from)).fill('<span class="gym-blank"></span>');for(let n=1;n<=gymLast(from);n++){const d=from.slice(0,8)+String(n).padStart(2,'0'),q=summary(d);cells.push(`<button type="button" class="gym-day ${classes(d)}" data-gym-date="${d}" aria-pressed="${d===selected}" onclick="gymSelect('${d}')" aria-label="${d} 予約${q.active.length}件"><strong>${n}</strong><small>${q.closed?'休業':''}</small><span>${q.active.length}件</span>${q.pending?`<small class="gym-pending">要対応 ${q.pending}</small>`:''}</button>`);}return headers.concat(cells).join('');}
+           if(gymMode==='week'){return Array.from({length:7},(_,i)=>{const d=addDaysYmd(from,i),q=summary(d);return `<section class="gym-weekcol ${classes(d)}"><button type="button" class="gym-weekpick" data-gym-date="${d}" aria-pressed="${d===selected}" onclick="gymSelect('${d}')"><strong>${esc(formatDate(d))}</strong><span>${q.closed?'休業・':''}${q.active.length}件</span>${q.pending?`<small class="gym-pending">要対応 ${q.pending}</small>`:''}</button><div class="gym-weekrows">${q.active.map(gymMini).join('')||'<small class="gym-empty">予定なし</small>'}</div></section>`;}).join('');}
+           const dayRows=gymRows(rows,selected).filter(gymActive);if(gymClosed(selected,s)&&!dayRows.length)return '<p class="gym-empty">休業日です。予約はできません。</p>';return (gymClosed(selected,s)?'<p class="gym-empty">休業日ですが、既存予約があります。</p>':'')+gymTimeSlots(s,dayRows).map(time=>`<div class="gym-slot" data-gym-time="${esc(time)}"><strong>${esc(time)}</strong><div>${dayRows.filter(r=>String(r.start_at).slice(11,16)===time).map(gymMini).join('')||'<small class="gym-empty">予定なし</small>'}</div></div>`).join('');
+          }
+          async function gymCalendar(){const epoch=++gymCalendarEpoch,[from,to]=gymPeriod(gymSelected,gymMode),grid=document.getElementById('gymCalendarGrid'),detail=document.getElementById('gymCalendarDetail'),book=document.getElementById('gymCalendarBook');gymCalSettings=null;book.disabled=true;setText('gymMonthLabel',gymMode==='month'?`${from.slice(0,4)}年${Number(from.slice(5,7))}月`:gymMode==='week'?`${formatDate(from)} ～ ${formatDate(to)}`:formatDate(from));setText('gymPrev','← 前'+gymLabels[gymMode]);setText('gymNext','次'+gymLabels[gymMode]+' →');valSet('gymDatePick',gymSelected);for(const b of document.querySelectorAll('[data-gym-mode]'))b.setAttribute('aria-pressed',String(b.dataset.gymMode===gymMode));grid.className=gymMode==='month'?'gym-calendar':gymMode==='week'?'gym-week-grid':'gym-day-grid';grid.dataset.mode=gymMode;grid.dataset.loaded='no';grid.textContent='読み込み中…';detail.textContent='読み込み中…';try{const [data,settings]=await Promise.all([api(`/api/admin/reservations?facility_code=${FACILITY}&date_from=${from}&date_to=${to}`),api(`/api/admin/settings?facility_code=${FACILITY}`)]);if(epoch!==gymCalendarEpoch)return;const s=settings.settings,rows=data.reservations||[],selectedRows=gymRows(rows,gymSelected);gymCalSettings=s;grid.innerHTML=gymCalendarBody(rows,s,from,to);setText('gymSelectedLabel',`${formatDate(gymSelected)} の予約詳細`);setText('gymSelectedSummary',`${selectedRows.filter(gymActive).length}件（要対応 ${selectedRows.filter(gymPending).length}件）${gymClosed(gymSelected,s)?' ／ 休業日':''}`);detail.innerHTML=selectedRows.map(gymMini).join('')||'<p class="gym-empty">この日の予約はありません。</p>';book.disabled=gymSelected<todayYmd()||gymClosed(gymSelected,s);grid.dataset.loaded='yes';}catch(e){if(epoch!==gymCalendarEpoch)return;grid.textContent=e.message;detail.textContent='予約詳細を読み込めませんでした。';grid.dataset.loaded='error';}}
+          GYM_CAL_R2_2
+          cat > /tmp/gym_cal_r2/patch.py <<'GYM_CAL_R2_3'
+          from pathlib import Path
+          import re,subprocess,hashlib
+          from html.parser import HTMLParser
+          ROOT=Path('/tmp/gym_cal_r2')
+          TARGET=Path('dashboard-demo.html')
+          BASE='542005cd4311eac6f98f59015635d136a0f32b47'
+          old=TARGET.read_bytes()
+          assert hashlib.sha1(b'blob '+str(len(old)).encode()+b'\0'+old).hexdigest()==BASE,'Baseline changed: stop without overwrite.'
+          s=old.decode('utf-8')
+          assert "connect-src 'none'" in s and "form-action 'none'" in s
+          start='<section class="view" id="view-calendar">';end='<section class="view" id="view-reservations">'
+          assert s.count(start)==s.count(end)==1
+          start_at,end_at=s.index(start),s.index(end);assert start_at<end_at
+          s=s[:start_at]+(ROOT/'calendar.html').read_text().strip()+s[end_at:]
+          start="let gymMonth=todayYmd().slice(0,7),gymCalendarEpoch=0,gymBack='today';";end="function gymShortcut(view,status='')"
+          assert s.count(start)==s.count(end)==1
+          start_at,end_at=s.index(start),s.index(end);assert start_at<end_at
+          s=s[:start_at]+(ROOT/'calendar.js').read_text() + s[end_at:]
+          assert s.count('</style>')==2
+          at=s.rindex('</style>');s=s[:at]+(ROOT/'calendar.css').read_text()+s[at:]
+          # No changes outside the three guarded slices; do not touch real dashboard, mock data/API or auth.
+          class Parse(HTMLParser):
+           def __init__(self,src):super().__init__();self.ids=[];self.feed(src)
+           def handle_starttag(self,tag,attrs):
+            d=dict(attrs)
+            if 'id' in d:self.ids.append(d['id'])
+          a,b=Parse(old.decode()),Parse(s)
+          assert set(a.ids)<=set(b.ids) and len(b.ids)==len(set(b.ids))
+          assert set(b.ids)-set(a.ids)=={'gymPrev','gymNext','gymDatePick','gymSelectedLabel','gymSelectedSummary','gymCalendarBook','gymCalendarList','gymCalendarDetail'}
+          assert s.count('function gymOpenDay(')==1 and s.count('function gymCalendar(')==1
+          assert not re.search(r'\bgymMonth\b',s)
+          assert s.count('data-gym-mode=')>=3
+          for i,script in enumerate(re.findall(r'<script\b[^>]*>(.*?)</script>',s,re.S)):
+           p=ROOT/f'check-{i}.js';p.write_text(script);subprocess.run(['node','--check',str(p)],check=True)
+          TARGET.write_bytes(s.encode('utf-8'))
+          print('PASS: guarded calendar-only markup/CSS/JS patch; original IDs, mock API, authentication, CSP, all other views retained; script syntax')
+          GYM_CAL_R2_3
+          cat > /tmp/gym_cal_r2/qa.py <<'GYM_CAL_R2_4'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          import re
+          checks=0
+          def check(v,label):
+           global checks
+           assert v,label
+           checks+=1;print('PASS',label,flush=True)
+          url=Path('dashboard-demo.html').resolve().as_uri()
+          with sync_playwright() as p:
+           browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
+           page=browser.new_page(viewport={'width':1440,'height':900});errors=[];external=[]
+           page.on('pageerror',lambda e:errors.append(str(e)))
+           page.on('request',lambda r:external.append(r.url) if r.url.startswith(('http:','https:')) else None)
+           def ready(mode):page.wait_for_function("m=>document.querySelector('#gymCalendarGrid').dataset.loaded==='yes' && document.querySelector('#gymCalendarGrid').dataset.mode===m",arg=mode)
+           def mode(m):
+            page.locator(f'[data-gym-mode="{m}"]').click();ready(m)
+           def pick(d,m):
+            page.locator('#gymDatePick').fill(d);ready(m);check(page.locator('#gymDatePick').input_value()==d,'selected '+d)
+           page.goto(url+'?view=calendar')
+           page.locator('#adminCode').fill('9999');page.locator('#loginButton').click();check(page.locator('#loginGate').is_visible(),'incorrect code rejected')
+           page.locator('#adminCode').fill('1234');page.locator('#loginButton').click();page.locator('#app').wait_for(state='visible');page.locator('#view-calendar').wait_for(state='visible');ready('month')
+           check(True,'direct calendar link and owner login')
+           today=page.evaluate('todayYmd()');grid=page.locator('#gymCalendarGrid');check(grid.locator('.gym-day').count()>=28,'month days');check(grid.locator('[aria-pressed=true]').count()==1,'selected month date')
+           check('要対応 1件' in page.locator('#gymSelectedSummary').inner_text(),'initial pending count')
+           mode('week');check(grid.locator('.gym-weekcol').count()==7,'week seven dates');check(grid.locator('.gym-mini').count()>0,'week reservation cards')
+           mode('day');check(grid.locator('[data-gym-time="10:00"]').count()==1,'day 30 minute slots');check('デモ会員 A' in grid.inner_text(),'existing reservation');check('デモトレーナー A' in grid.inner_text(),'trainer');check(page.locator('#gymDatePick').input_value()==today,'selection retained across modes')
+           past=page.evaluate('addDaysYmd(todayYmd(),-1)');pick(past,'day');check(page.locator('#gymCalendarBook').is_disabled(),'past cannot add')
+           closed=page.evaluate('Array.from({length:8},(_,i)=>addDaysYmd(todayYmd(),i+1)).find(d=>gymWeekday(d)===3)');pick(closed,'day');check(page.locator('#gymCalendarBook').is_disabled(),'closed cannot add');check('休業日' in page.locator('#gymSelectedSummary').inner_text(),'closed date label')
+           future=page.evaluate('Array.from({length:8},(_,i)=>addDaysYmd(todayYmd(),i+1)).find(d=>gymWeekday(d)!==3)');pick(future,'day');check(page.locator('#gymCalendarBook').is_enabled(),'open date booking');page.locator('#gymCalendarBook').click();page.locator('#bookingModal').wait_for(state='visible');check(page.locator('#bookingDate').input_value()==future,'booking form date prefill');page.locator('#bookingModal button').filter(has_text=re.compile('^閉じる$')).click();page.locator('#bookingModal').wait_for(state='hidden')
+           page.locator('#gymCalendarList').click();page.locator('#view-reservations').wait_for(state='visible');check(page.locator('#reservationFrom').input_value()==future==page.locator('#reservationTo').input_value(),'selected date reservation filter');page.locator('#gymBack').click();ready('day');check(page.locator('#gymDatePick').input_value()==future,'back preserves calendar mode and date')
+           mode('month');pick('2028-01-31','month');page.locator('#gymNext').click();ready('month');check(page.locator('#gymDatePick').input_value()=='2028-02-29','month end clamp');mode('week');check(page.locator('#gymDatePick').input_value()=='2028-02-29','mode preserves date');page.locator('#gymPrev').click();ready('week');check(page.locator('#gymDatePick').input_value()=='2028-02-22','previous week');page.locator('#view-calendar').get_by_role('button',name='今日',exact=True).click();ready('week');check(page.locator('#gymDatePick').input_value()==today,'today button')
+           # Existing list action must still work and be reflected when returning to the calendar.
+           page.locator('#gymCalendarList').click();page.locator('#view-reservations').wait_for(state='visible');card=page.locator('#reservationList .item').filter(has_text='デモ体験 B');card.get_by_role('button',name='予約確定',exact=True).click();card.get_by_role('button',name='来店',exact=True).wait_for();check(True,'existing mock approval action');page.locator('#gymBack').click();ready('week');check('要対応 0件' in page.locator('#gymSelectedSummary').inner_text(),'calendar refresh after approval')
+           for width in [1440,768,390,360]:
+            page.set_viewport_size({'width':width,'height':900})
+            for m in ['day','week','month']:
+             mode(m);check(page.evaluate('document.documentElement.scrollWidth <= innerWidth+3'),f'{width}px {m} no page overflow');check(grid.evaluate('(el)=>el.scrollWidth<=el.clientWidth+3'),f'{width}px {m} no calendar overflow')
+            if width in [1440,390]:
+             mode('week');page.locator('#view-calendar').screenshot(path=f'/tmp/gym-cal-r2-{width}.png')
+           page.set_viewport_size({'width':1440,'height':900});page.locator('[data-view="today"]').click();page.locator('#view-today').wait_for(state='visible');check(True,'dashboard reachable')
+           page.locator('[data-view="system"]').click();page.wait_for_function("document.getElementById('gymSystemResult').textContent.includes('模擬API：OK')");check(True,'mock system check')
+           check(not errors,'no JS errors '+str(errors));check(not external,'no external network requests '+str(external));browser.close()
+          print(f'PASS {checks}/{checks} full dashboard browser checks',flush=True)
+          GYM_CAL_R2_4
+          python3 /tmp/gym_cal_r2/patch.py
+          git diff --check
+      - name: Full browser QA before committing
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          python3 /tmp/gym_cal_r2/qa.py
+      - name: Commit only the verified isolated owner calendar
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only)" = 'dashboard-demo.html'
+          git add -- dashboard-demo.html
+          git diff --cached --check
+          test "$(git diff --cached --name-only)" = 'dashboard-demo.html'
+          git fetch origin main
+          test "$(git rev-parse HEAD:dashboard-demo.html)" = "$(git rev-parse origin/main:dashboard-demo.html)" || { echo 'Concurrent dashboard edit. Stop without overwrite.'; exit 1; }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'GYM R2: calendar day week month and selected-day reservation detail'
+          git rebase origin/main
+          git push origin HEAD:main
+      - name: Request Pages publication (verify separately)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST repos/${{ github.repository }}/pages/builds || echo 'Pages publication must be verified separately'
+      - name: Save calendar QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gym-calendar-r2-qa
+          path: |
+            /tmp/gym-cal-r2-1440.png
+            /tmp/gym-cal-r2-390.png
+          if-no-files-found: ignore
