@@ -1,0 +1,81 @@
+name: DPRO GYM public guide safe links R1
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dpro-gym-safe-guide-r1.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: dpro-gym-safe-guide-r1
+  cancel-in-progress: false
+jobs:
+  verify-and-commit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Build and verify target files only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/gym-final-r1
+          cat > /tmp/gym-final-r1/guide.py <<'GYM_PY_GUIDE'
+          import json,re,subprocess
+          from pathlib import Path
+          p=Path('demo-guide.html');assert subprocess.check_output(['git','hash-object',str(p)],text=True).strip()=='5c105cc010ddeb4e35c4c042df6f9fd8effde983'
+          s=p.read_text();m=re.search(r'const CONFIG = (\{[\s\S]*?\n\});',s);assert m
+          c=json.loads(m[1]);assert len(c['screens'])==4
+          base='https://dpromstk2000-lab.github.io/liff-gym-demo/';role=base+'gym-role-demo.html';owner=base+'dashboard-demo.html'
+          c['heroCopy']='体験予約から入会・回数券、セッション記録、継続フォローまで。架空データ専用のDEMOで確認できます。'
+          c['primaryDemoUrl']=role
+          c['notice']='架空データ専用・外部通信なし。管理コード1234、スタッフ・受付コード5678。同じ役割別DEMO内でデータが連動し、PC総合管理DEMOは別データです。再読み込みで初期化。実在する個人情報は入力しないでください。'
+          c['screenIntro']='役割別DEMO内で予約→受付→スタッフ→会員を切り替えると連携を体験できます。詳細管理はPC総合管理DEMOへ。'
+          c['quickInfo'][2]['text']='役割別の連携体験と、独立したPC総合管理DEMO'
+          for x,r in zip(c['screens'],['booking','member','staff','owner']):x['url']=owner if r=='owner' else role+'?role='+r
+          c['screens'][1]['description']='残り回数、次回予約、予約変更・取消希望、相談、セッション履歴を確認できます。'
+          c['screens'][2]['step']='04 / スタッフ / OPERATIONS';c['screens'][2]['title']='セッション記録・完了'
+          c['screens'][3]['step']='05 / オーナーPC / OWNER'
+          c['screens'].insert(2,{'step':'03 / 受付 / IPAD','title':'予約承認・来店・受付','description':'予約状況を確認し、承認・来店・開始を体験できます。','tags':['受付','iPad','予約管理'],'note':'受付コード5678。役割別DEMOの同一ページ内で連動します。','url':role+'?role=reception','cta':'受付を開く','officialUrl':c['officialUrl']})
+          new=s[:m.start(1)]+json.dumps(c,ensure_ascii=False,indent=2)+s[m.end(1):];assert len(c['screens'])==5;assert all(x['url'].startswith(role) or x['url']==owner for x in c['screens']);assert 'dashboard.html?demo=1' not in new
+          p.write_text(new,encoding='utf-8');print('PASS existing guide template preserved; 5 safe screens and primary role demo')
+
+          GYM_PY_GUIDE
+
+          test "$(git hash-object gym-role-demo.html)" = '845b4c43e96ff5c7bffb1871a8cfb56b650bbb6f'
+          test "$(git hash-object dashboard-demo.html)" = '542005cd4311eac6f98f59015635d136a0f32b47'
+          python3 /tmp/gym-final-r1/guide.py
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path('demo-guide.html').read_text()
+          Path('/tmp/gym-final-r1/guide.js').write_text(re.search(r'<script>([\s\S]*?)</script>',s)[1])
+          PY
+          node --check /tmp/gym-final-r1/guide.js
+          git diff --check
+      - name: Commit verified changes without overwriting other projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -- demo-guide.html
+          git diff --cached --check
+          test "$(git diff --cached --name-only | sort)" = "$(printf '%s\n' 'demo-guide.html' | sort)"
+          git fetch origin main
+          # Concurrent changes to other files may be integrated, but no target may change.
+          for f in 'demo-guide.html'; do
+            test "$(git rev-parse HEAD:"$f")" = "$(git rev-parse origin/main:"$f")" || { echo "Concurrent target edit: $f. Stop."; exit 1; }
+          done
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'GYM R1: public guide safe isolated demo links'
+          git rebase origin/main
+          git push origin HEAD:main
+      - name: Request Pages publication (verify separately)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST repos/${{ github.repository }}/pages/builds || echo 'Pages publication must be verified separately'
