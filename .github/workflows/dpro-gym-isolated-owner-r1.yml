@@ -1,0 +1,251 @@
+name: DPRO GYM isolated owner demo R1
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dpro-gym-isolated-owner-r1.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: dpro-gym-isolated-owner-r1
+  cancel-in-progress: false
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Generate demo from guarded original dashboard
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/gym-r1-mock.js <<'GYM_MOCK'
+          // GYM R1: page-local fixtures, never calls fetch or real services.
+          const DEMO=(()=>{
+           const copy=x=>JSON.parse(JSON.stringify(x));
+           const day=(n=0)=>addDaysYmd(todayYmd(),n);
+           const stamp=(d,t='10:00')=>`${d}T${t}:00+09:00`;
+           const now=()=>new Date().toISOString();
+           let seq=100,db;
+           const uid=()=>`gym-demo-${++seq}`;
+           const fail=m=>{throw new Error(m)};
+           const get=(arr,id,key='id')=>arr.find(x=>x[key]===id)||fail('対象がありません。');
+           function reset(){seq=100;const customers=[
+           {id:'c1',customer_no:'D001',full_name:'デモ会員 A',status:'member',plan_name:'8回コース（架空）',ticket_remaining:4,ticket_expires_on:day(45),goal:'体力づくり',phone:'000-0000-0001'},
+           {id:'c2',customer_no:'D002',full_name:'デモ体験 B',status:'trial',ticket_remaining:0,phone:'000-0000-0002'},
+           {id:'c3',customer_no:'D003',full_name:'デモ会員 C',status:'member',plan_name:'8回コース（架空）',ticket_remaining:1,ticket_expires_on:day(7),next_follow_on:day(),phone:'000-0000-0003'},
+           {id:'c4',customer_no:'D004',full_name:'デモ検討 D',status:'continuation',ticket_remaining:0,next_follow_on:day(),phone:'000-0000-0004'}];
+           const reservations=[['r1','c1',0,'10:00','confirmed','training'],['r2','c2',0,'11:00','requested','trial'],['r3','c3',0,'13:30','in_session','training'],['r4','c1',1,'14:00','confirmed','training'],['r5','c4',-1,'15:00','completed','trial']].map(([id,customer_id,n,t,status,service_code])=>({id,customer_id,start_at:stamp(day(n),t),status,service_code,trainer_code:'t1'}));
+           db={customers,reservations,records:[],ledger:[],memberships:[],decisions:[],interactions:[],logs:[],inquiries:[{id:'i1',customer_id:'c3',inquiry_type:'continuation',message:'次回プランを相談したい（架空）',status:'open',created_at:now()}],plans:[{plan_code:'p8',plan_name:'8回コース（架空）',plan_type:'ticket',included_sessions:8,validity_days:90,price_yen:48000,is_active:true,sort_order:1}],settings:{open_time:'09:00',close_time:'21:00',default_slot_minutes:30,max_booking_days:60,min_lead_hours:0,cancellation_deadline_hours:24,max_parallel_sessions:1,weekly_closed_days:[3],special_closed_dates:[],booking_notice:'公開DEMO専用'}};}
+           const customer=id=>get(db.customers,id);const reservation=id=>get(db.reservations,id);
+           const decorated=r=>({...r,customer:customer(r.customer_id)});
+           const services=[{service_code:'trial',service_name:'体験トレーニング',duration_minutes:60},{service_code:'training',service_name:'パーソナルトレーニング',duration_minutes:60}];
+           const trainers=[{trainer_code:'t1',trainer_name:'デモトレーナー A'},{trainer_code:'t2',trainer_name:'デモトレーナー B'}];
+           const log=(action,detail={})=>db.logs.unshift({action,detail,created_at:now(),created_by:'demo'});
+           function ticket(c,amount,reason){if(!Number.isInteger(amount)||Number(c.ticket_remaining||0)+amount<0)fail('回数券残数を確認してください。');c.ticket_remaining=Number(c.ticket_remaining||0)+amount;db.ledger.unshift({customer_id:c.id,change_amount:amount,balance_after:c.ticket_remaining,reason,created_at:now(),created_by:'demo'});}
+           const active=r=>!['cancelled','no_show'].includes(r.status);
+           function slots(d,svc,trainer){const s=db.settings,duration=get(services,svc,'service_code').duration_minutes;if(trainer)get(trainers,trainer,'trainer_code');if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||d<day()||d>day(s.max_booking_days)||s.special_closed_dates.includes(d)||s.weekly_closed_days.includes(new Date(stamp(d,"12:00")).getUTCDay()))return [];const mins=t=>Number(t.slice(0,2))*60+Number(t.slice(3,5));let result=[];for(let m=mins(s.open_time);m+duration<=mins(s.close_time);m+=30){if(m%30)continue;const time=`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`,start_at=stamp(d,time),start=+new Date(start_at),end=start+duration*60000;const overlap=db.reservations.filter(r=>{let a=+new Date(r.start_at),b=a+get(services,r.service_code,'service_code').duration_minutes*60000;return active(r)&&a<end&&b>start;});const available=start>=Date.now()+s.min_lead_hours*3600000&&overlap.length<s.max_parallel_sessions&&(!trainer||!overlap.some(r=>r.trainer_code===trainer));result.push({time,start_at,available});}return result;}
+           function follows(d){return db.customers.filter(c=>c.status==='member'||c.status==='continuation').flatMap(c=>{const last=db.interactions.find(i=>i.customer_id===c.id);if(last?.action==='done'||last?.until>d)return [];const reasons=[];if(c.next_follow_on&&c.next_follow_on<=d)reasons.push('follow_due');if(c.status==='member'&&c.ticket_remaining<=1)reasons.push('low_tickets');if(c.ticket_expires_on&&c.ticket_expires_on<=addDaysYmd(d,14))reasons.push('expiring_soon');if(c.status==='continuation')reasons.push('continuation');if(!reasons.length)return [];return [{customer:c,reasons,priority:reasons.includes('low_tickets')?'urgent':reasons.includes('follow_due')?'today':'follow',due_on:c.next_follow_on,latest_interaction:last,recommended_message:`${c.full_name} 様\n次回のご案内です。（架空・送信なし）`}];});}
+           const filterCustomer=(c,q)=>!q||[c.full_name,c.customer_no,c.phone].some(v=>String(v||'').includes(q));
+           function record(b,complete=false){const r=reservation(b.reservation_id),c=customer(r.customer_id);if(!['in_session','completed'].includes(r.status))fail('セッション状態を確認してください。');if(complete&&!String(b.training_summary||'').trim())fail('実施内容は必須です。');const old=db.records.find(x=>x.reservation_id===r.id),already=r.status==='completed';if(complete&&!already){if(r.service_code==='training')ticket(c,-1,'セッション完了');r.status='completed';c.last_visit_on=r.start_at.slice(0,10);}const rec={...old,...b,customer_id:c.id,reservation_id:r.id,record_status:r.status==='completed'?'completed':'draft',performed_at:r.start_at};if(old)Object.assign(old,rec);else db.records.unshift(rec);log(complete?'session_complete':'session_record');return {idempotent:already};}
+           function request(path,opt={}){const u=new URL(path,'https://demo.invalid'),p=u.pathname,q=u.searchParams,b=opt.body||{},method=opt.method||'GET';if(u.origin!=='https://demo.invalid')fail('外部通信は禁止です。');if(p.startsWith('/api/admin/')&&state.adminKey!=='1234')fail('管理DEMOコードが違います。');let out;switch(`${method} ${p}`){
+           case 'GET /api/public/facility':out={facility:{facility_name:'DPRO GYM 架空施設'},services,trainers,settings:db.settings};break;
+           case 'GET /api/public/availability':out={slots:slots(q.get('date'),q.get('service_code'),q.get('trainer_code'))};break;
+           case 'GET /api/admin/dashboard':{const date=q.get('date')||day(),reservations=db.reservations.filter(r=>r.start_at.startsWith(date)).map(decorated),inquiries=db.inquiries.filter(i=>i.status!=='closed'),follow=follows(date);out={facility:{facility_name:'DPRO GYM 公開DEMO'},date,reservations,counts:{reservations:reservations.filter(active).length,pending:reservations.filter(r=>['requested','change_requested','cancel_requested'].includes(r.status)).length,open_inquiries:inquiries.length,follow_due:follow.filter(f=>f.reasons.includes('follow_due')).length,low_tickets:follow.filter(f=>f.reasons.includes('low_tickets')).length},priority_tasks:[...inquiries.map(inquiry=>({type:'inquiry',inquiry,customer:customer(inquiry.customer_id)})),...follow.map(f=>({type:f.reasons.includes('low_tickets')?'low_tickets':'follow_due',customer:f.customer}))]};break;}
+           case 'GET /api/admin/reservations':out={reservations:db.reservations.filter(r=>(!q.get('date_from')||r.start_at.slice(0,10)>=q.get('date_from'))&&(!q.get('date_to')||r.start_at.slice(0,10)<=q.get('date_to'))&&(!q.get('status')||r.status===q.get('status')||(q.get('status')==='attention'&&['requested','change_requested','cancel_requested'].includes(r.status)))).sort((a,b)=>a.start_at.localeCompare(b.start_at)).map(decorated)};break;
+           case 'GET /api/admin/customers':out={customers:db.customers.filter(c=>filterCustomer(c,q.get('q')))};break;
+           case 'POST /api/admin/customers/upsert':{if(!String(b.full_name||'').trim())fail('氏名は必須です。');let c=b.customer_id?customer(b.customer_id):{id:uid(),customer_no:`D${seq}`,ticket_remaining:0};if(!b.customer_id)db.customers.push(c);Object.assign(c,b);log('admin_customer_upsert');out={customer:c};break;}
+           case 'POST /api/admin/customers/tickets':{let c=customer(b.customer_id);ticket(c,b.change_amount,b.reason);log('admin_ticket_change');out={customer:c};break;}
+           case 'POST /api/admin/reservations':{if(!slots(String(b.start_at||'').slice(0,10),b.service_code,b.trainer_code).some(s=>s.start_at===b.start_at&&s.available))fail('過去・休業日・満枠・30分以外は予約できません。');let c=b.customer_id?customer(b.customer_id):null;if(!c){if(!String(b.full_name||'').trim()||!String(b.phone||'').trim())fail('氏名・電話番号を入力してください。');c={id:uid(),customer_no:`D${seq}`,full_name:b.full_name,phone:b.phone,status:'trial',ticket_remaining:0};db.customers.push(c);}db.reservations.push({id:uid(),customer_id:c.id,start_at:b.start_at,status:'confirmed',service_code:b.service_code,trainer_code:b.trainer_code||'t1'});log('admin_reservation_created');out={};break;}
+           case 'POST /api/admin/reservations/status':{const r=reservation(b.reservation_id),allowed={requested:['confirmed','cancelled'],confirmed:['arrived','no_show','cancelled'],arrived:['in_session'],change_requested:['confirmed','cancelled'],cancel_requested:['confirmed','cancelled']};if(!allowed[r.status]?.includes(b.status))fail('変更できない状態です。');r.status=b.status;log('admin_reservation_status_changed');out={};break;}
+           case 'GET /api/admin/session-records':out={session_records:db.records.filter(r=>r.reservation_id===q.get('reservation_id'))};break;
+           case 'POST /api/admin/session-records/upsert':out=record(b);break;
+           case 'POST /api/admin/sessions/complete':out=record(b,true);break;
+           case 'GET /api/admin/trial-pipeline':{const pipeline=db.customers.filter(c=>['trial','continuation'].includes(c.status)).map(c=>({customer:c,latest_trial_reservation:db.reservations.filter(r=>r.customer_id===c.id&&r.service_code==='trial').sort((a,b)=>b.start_at.localeCompare(a.start_at))[0],latest_decision:db.decisions.find(d=>d.customer_id===c.id)}));out={pipeline,counts:{total:pipeline.length,trial:pipeline.filter(x=>x.customer.status==='trial').length,considering:pipeline.filter(x=>x.customer.status==='continuation').length,follow_due:pipeline.filter(x=>x.customer.next_follow_on&&x.customer.next_follow_on<=day()).length}};break;}
+           case 'POST /api/admin/trial-decisions':{let c=customer(b.customer_id);if(!['considering','follow_up','declined'].includes(b.decision))fail('体験結果を選択してください。');c.status=b.decision==='declined'?'inactive':'continuation';c.next_follow_on=b.next_follow_on;db.decisions.unshift({...b,created_at:now()});log('trial_decision');out={};break;}
+           case 'GET /api/admin/plans':out={plans:db.plans};break;
+           case 'POST /api/admin/plans/upsert':{if(!b.plan_name||!b.plan_code||!Number.isInteger(b.included_sessions)||b.included_sessions<0||!Number.isInteger(b.validity_days)||b.validity_days<1)fail('プラン条件を確認してください。');let old=db.plans.find(p=>p.plan_code===b.plan_code);if(old)Object.assign(old,b);else db.plans.push({...b});log('plan_upsert');out={};break;}
+           case 'POST /api/admin/customers/admit':{let c=customer(b.customer_id),p=get(db.plans,b.plan_code,'plan_code');const prior=db.memberships.find(m=>m.customer_id===c.id&&m.plan_code===p.plan_code&&m.started_on===b.started_on);if(prior){out={idempotent:true};break;}if(!['trial','continuation'].includes(c.status)||!p.is_active||!b.started_on)fail('入会条件を確認してください。');c.status='member';c.plan_name=p.plan_name;c.ticket_expires_on=addDaysYmd(b.started_on,p.validity_days);ticket(c,p.included_sessions,'入会回数付与');db.memberships.unshift({customer_id:c.id,plan_code:p.plan_code,plan_name_snapshot:p.plan_name,started_on:b.started_on,expires_on:c.ticket_expires_on,included_sessions:p.included_sessions,status:'active',source:'demo'});log('admission');out={idempotent:false};break;}
+           case 'GET /api/admin/follow-ups':out={automatic_line_send:false,message_delivery:'copy_only',follow_ups:follows(q.get('date')||day()).filter(f=>filterCustomer(f.customer,q.get('q'))&&(!q.get('reason')||f.reasons.includes(q.get('reason')))&&(!q.get('priority')||q.get('priority')===f.priority))};break;
+           case 'POST /api/admin/follow-ups/action':{customer(b.customer_id);if(!['done','snooze_3','snooze_7'].includes(b.action))fail('操作を確認してください。');db.interactions.unshift({customer_id:b.customer_id,action:b.action,until:b.action==='done'?null:day(b.action==='snooze_3'?3:7),created_at:now()});log('admin_follow_up_action');out={automatic_line_send:false};break;}
+           case 'GET /api/admin/inquiries':out={inquiries:db.inquiries.map(i=>({...i,customer:customer(i.customer_id)}))};break;
+           case 'POST /api/admin/inquiries/status':{if(!['in_progress','closed'].includes(b.status))fail('状態を確認してください。');get(db.inquiries,b.inquiry_id).status=b.status;log('inquiry_status');out={};break;}
+           case 'GET /api/admin/settings':out={settings:db.settings};break;
+           case 'PATCH /api/admin/settings':{const valid=t=>/^([01]\d|2[0-3]):(00|30)$/.test(t);if(!valid(b.open_time)||!valid(b.close_time)||b.open_time>=b.close_time||b.special_closed_dates.some(d=>!/^\d{4}-\d{2}-\d{2}$/.test(d)||d<day())||!Number.isInteger(b.max_parallel_sessions)||b.max_parallel_sessions<1||!Number.isInteger(b.max_booking_days)||b.max_booking_days<1||b.max_booking_days>365||b.min_lead_hours<0||b.cancellation_deadline_hours<0)fail('営業時間・30分枠・休業日・受付条件を確認してください。');Object.assign(db.settings,b,{default_slot_minutes:30});log('admin_settings_updated');out={};break;}
+           case 'GET /api/admin/activity-logs':out={activity_logs:db.logs};break;
+           case 'POST /api/admin/demo-prepare':reset();out={demo_data:{customers:db.customers.length,reservations:db.reservations.length}};break;
+           default:{const match=p.match(/^\/api\/admin\/customers\/([^/]+)\/(session-records|ticket-ledger|memberships)$/);if(method!=='GET'||!match)fail('この操作は独立DEMO未対応です。');const id=decodeURIComponent(match[1]);customer(id);const [key,arr]=({'session-records':['session_records',db.records],'ticket-ledger':['ticket_ledger',db.ledger],memberships:['memberships',db.memberships]})[match[2]];out={[key]:arr.filter(r=>r.customer_id===id)};}
+           }return copy({ok:true,...out});}
+           reset();return {request};
+          })();
+          GYM_MOCK
+          cat > /tmp/gym-r1-extra.js <<'GYM_EXTRA'
+          // GYM R1 UI extensions. Existing owner screens and forms are retained.
+          let gymMonth=todayYmd().slice(0,7),gymCalendarEpoch=0,gymBack='today';
+          const gymViews=['today','calendar','reservations','customers','trials','followups','inquiries','settings','history','trainers','system','guide'];
+          function gymDate(y,m,d){return `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;}
+          async function gymCalendar(){const epoch=++gymCalendarEpoch;const [y,m]=gymMonth.split('-').map(Number),last=new Date(Date.UTC(y,m,0)).getUTCDate(),offset=new Date(Date.UTC(y,m-1,1)).getUTCDay(),from=gymDate(y,m,1),to=gymDate(y,m,last);setText('gymMonthLabel',`${y}年${m}月`);const grid=document.getElementById('gymCalendarGrid');grid.textContent='読み込み中…';try{const [rows,settings]=await Promise.all([api(`/api/admin/reservations?facility_code=${FACILITY}&date_from=${from}&date_to=${to}`),api(`/api/admin/settings?facility_code=${FACILITY}`)]);if(epoch!==gymCalendarEpoch)return;const s=settings.settings,headers=['日','月','火','水','木','金','土'].map(x=>`<span class="gym-week">${x}</span>`);let cells=Array(offset).fill('<span class="gym-blank"></span>');for(let d=1;d<=last;d++){const date=gymDate(y,m,d),rs=rows.reservations.filter(r=>r.start_at.startsWith(date)&&!['cancelled','no_show'].includes(r.status)),pending=rs.filter(r=>['requested','change_requested','cancel_requested'].includes(r.status)).length,closed=s.weekly_closed_days.includes(new Date(Date.UTC(y,m-1,d)).getUTCDay())||s.special_closed_dates.includes(date);cells.push(`<button type="button" class="gym-day ${date===todayYmd()?'gym-current':''} ${closed?'gym-closed':''}" onclick="gymOpenDay('${date}')" aria-label="${date} 予約${rs.length}件"><strong>${d}</strong><small>${closed?'休業':''}</small><span>${rs.length}件</span>${pending?`<small class="gym-pending">要対応 ${pending}</small>`:''}</button>`);}grid.innerHTML=headers.concat(cells).join('');}catch(e){grid.textContent=e.message;}}
+          function gymShift(n){const [y,m]=gymMonth.split('-').map(Number),d=new Date(Date.UTC(y,m-1+n,1));gymMonth=gymDate(d.getUTCFullYear(),d.getUTCMonth()+1,1).slice(0,7);gymCalendar();}
+          function gymOpenDay(date){valSet('reservationFrom',date);valSet('reservationTo',date);valSet('reservationStatusFilter','');showView('reservations');}
+          function gymShortcut(view,status=''){if(view==='reservations'){const d=val('dashboardDate')||todayYmd();valSet('reservationFrom',d);valSet('reservationTo',d);valSet('reservationStatusFilter',status);}if(view==='followups'){valSet('followUpQuery','');valSet('followUpReason',status);valSet('followUpPriority','');}showView(view);}
+          function gymGoBack(){showView(gymBack==='calendar'?'calendar':'today');}
+          function gymExport(){const data=state.reservations||[];const quote=x=>'"'+String(x??'').replace(/^[=+\-@\t\r]/,"'$&").replace(/"/g,'""')+'"';const rows=[['日時','会員','メニュー','担当','状態'],...data.map(r=>[formatDateTime(r.start_at),r.customer?.full_name,serviceName(r.service_code),trainerName(r.trainer_code),statusInfo(r.status).label])];const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF'+rows.map(r=>r.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));a.download='DPRO-GYM-DEMO-reservations.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast('架空予約のCSVを出力しました。');}
+          async function gymSystem(){const el=document.getElementById('gymSystemResult');try{const d=await api(`/api/admin/dashboard?facility_code=${FACILITY}&date=${todayYmd()}`);const f=await api(`/api/admin/follow-ups?facility_code=${FACILITY}`);el.textContent=`模擬API：OK\n管理DEMOコード：1234\n予約データ：${d.reservations.length}件（架空）\nLINE自動送信：${f.automatic_line_send?'異常':'なし'}\n本番接続：なし（CSP・独立処理）\n保存範囲：このページ内のみ。再読み込みで初期化。\n商用本番のSYSTEM CHECKとは別です。`;}catch(e){el.textContent=e.message;}}
+          GYM_EXTRA
+          cat > /tmp/gym-r1-build.py <<'GYM_BUILD'
+          from pathlib import Path
+          import re, subprocess
+          from html.parser import HTMLParser
+          p=Path('dashboard.html'); target=Path('dashboard-demo.html')
+          assert subprocess.check_output(['git','hash-object',str(p)],text=True).strip()=='3ef80fe2f6160fd81427970ce15d3d843d7ec95a','GYM dashboard baseline changed: re-review required'
+          assert not target.exists(),'Existing independent demo found: stop rather than overwrite'
+          original=p.read_text(encoding='utf-8');s=original
+          mock=Path('/tmp/gym-r1-mock.js').read_text();extra=Path('/tmp/gym-r1-extra.js').read_text()
+          def rep(a,b):
+           global s
+           assert s.count(a)==1,(a[:100],s.count(a));s=s.replace(a,b)
+          rep('<meta name="robots" content="noindex,nofollow">','<meta name="robots" content="noindex,nofollow"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; connect-src \'none\'; form-action \'none\'; base-uri \'none\'; object-src \'none\'">')
+          rep('<title>DPRO パーソナルジム｜PC管理</title>','<title>DPRO GYM｜独立管理DEMO R1</title>')
+          rep('<script src="config.js"></script>','<script>window.DPRO_GYM_CONFIG=Object.freeze({workerBaseUrl:"",facilityCode:"gym-demo-local",demoAdminCode:"1234"});</script>')
+          rep('管理コードを入力してください。営業デモURLでは1234を自動設定します。','公開DEMOコード：1234。架空データだけを使用します。実際の予約・LINE送信・決済・本番保存は行いません。再読み込みで架空データが初期化されます。')
+          rep('placeholder="管理コード"','placeholder="DEMOコード 1234"')
+          rep('onclick="window.open(\'owner-ipad.html?demo=1\',\'_blank\')">iPad画面','onclick="showView(\'calendar\')">予約カレンダー')
+          rep('管理コード削除</button>','ログアウト</button>')
+          rep('営業前DEMO準備</button>','自分の架空データを初期化</button>')
+          rep('DPRO パーソナルジムのデモデータだけを今日基準で作り直します。実行しますか？','このページ内の架空データだけを初期化します。よろしいですか？')
+          rep('<div class="layout">','<div class="gym-notice">架空データ専用・本番接続なし｜再読み込みで初期化｜LINE文面はコピーのみ</div><div class="layout">')
+          rep('<button class="nav-btn" data-view="reservations"','<button class="nav-btn" data-view="calendar" type="button" onclick="showView(\'calendar\')">予約カレンダー</button><button class="nav-btn" data-view="reservations"')
+          rep('      </aside>','        <button class="nav-btn" data-view="trainers" type="button" onclick="showView(\'trainers\')">担当トレーナー</button><button class="nav-btn" data-view="system" type="button" onclick="showView(\'system\')">SYSTEM CHECK</button><button class="nav-btn gym-guide-nav" data-view="guide" type="button" onclick="showView(\'guide\')">操作ガイド</button>\n      </aside>')
+          rep('<main class="content">','<main class="content"><button id="gymBack" class="btn btn-soft hidden" type="button" onclick="gymGoBack()">← 元の画面に戻る</button>')
+          for cl,label,id,view,status in [('blue','予約','countReservations','reservations',''),('red','承認待ち','countPending','reservations','attention'),('','相談・連絡','countInquiries','inquiries',''),('','フォロー期限','countFollow','followups','follow_due'),('green','残り1回以下','countLowTickets','followups','low_tickets')]:
+           cls='stat'+(' '+cl if cl else '')
+           rep(f'<div class="{cls}"><span>{label}</span><strong id="{id}">-</strong></div>',f'<button type="button" class="{cls} gym-stat" onclick="gymShortcut(\'{view}\',\'{status}\')"><span>{label}</span><strong id="{id}">-</strong><small>詳細へ →</small></button>')
+          rep('<section class="view" id="view-reservations">','''<section class="view" id="view-calendar"><div class="page-head"><div><h2>予約カレンダー</h2><p class="sub">日付を押すと、その日の予約一覧へ移動します。</p></div><button class="btn btn-blue" onclick="openPhoneBooking()">電話・店頭予約</button></div><div class="card"><div class="gym-calendar-head"><button class="btn btn-soft" onclick="gymShift(-1)">前月</button><h3 id="gymMonthLabel"></h3><button class="btn btn-soft" onclick="gymShift(1)">翌月</button><button class="btn btn-blue" onclick="gymMonth=todayYmd().slice(0,7);gymCalendar()">今月</button></div><div class="gym-calendar" id="gymCalendarGrid"></div><p class="sub">赤：要対応、グレー：休業日、青枠：今日</p></div></section><section class="view" id="view-reservations">''')
+          rep('<select id="reservationStatusFilter"><option value="">すべて</option>','<select id="reservationStatusFilter"><option value="">すべて</option><option value="attention">要対応（承認・変更・取消）</option>')
+          rep('電話・店頭予約を追加</button>','電話・店頭予約を追加</button><button class="btn btn-soft" type="button" onclick="gymExport()">CSV出力</button><button class="btn btn-soft" type="button" onclick="window.print()">印刷</button>')
+          rep('      </main>','''<section class="view" id="view-trainers"><div class="page-head"><h2>担当トレーナー</h2></div><div class="card"><p>既存予約で選択できる担当者の架空サンプルです。ここからスタッフ認証・権限の変更はできません。</p><div id="gymTrainerList"></div></div></section><section class="view" id="view-system"><div class="page-head"><h2>SYSTEM CHECK</h2><button class="btn btn-blue" onclick="gymSystem()">再確認</button></div><pre class="card gym-system" id="gymSystemResult"></pre></section><section class="view" id="view-guide"><div class="page-head"><h2>操作ガイド</h2></div><div class="card"><h3>初めての方へ</h3><p>1234でログインし、今日やることから予約・会員・相談へ進みます。カレンダーは日付を選んで予約を確認します。</p><h3>体験から入会・継続へ</h3><p>体験・入会から結果とプランを登録。受付は来店→開始→記録して完了。回数券対象のセッションは完了時に1回減算します。継続フォローはLINE文面のコピーのみ。</p><h3>安全な体験範囲</h3><p>管理画面の模擬DEMOです。スタッフ・会員の実認証やLINE予約はこの画面では実行しません。入力内容は架空にしてください。保存はページ内のみで再読み込み時に初期化します。</p><button class="btn btn-blue" onclick="showView('today')">今日やることへ</button></div></section>\n      </main>''')
+          rep("if(params.get('demo')==='1'){document.getElementById('adminCode').value=CONFIG.demoAdminCode||'1234';login();}","document.getElementById('bookingDate').min=today;document.getElementById('adminCode').addEventListener('keydown',e=>{if(e.key==='Enter')login()});")
+          rep("if(!key)return setLoginMessage('管理コードを入力してください。');","if(key!=='1234')return setLoginMessage('管理DEMOコードは1234です。');")
+          rep('renderDashboard(dash);}catch(e)','renderDashboard(dash);showView(gymViews.includes(params.get(\'view\'))?params.get(\'view\'):\'today\');}catch(e)')
+          rep('function showView(view){state.view=view;','function showView(view){if(!gymViews.includes(view))view=\'today\';if(state.view===\'calendar\'&&view===\'reservations\')gymBack=\'calendar\';else if(view!==\'reservations\')gymBack=\'today\';state.view=view;document.getElementById(\'gymBack\').classList.toggle(\'hidden\',view===\'today\');')
+          rep("if(view==='history')loadActivityLogs();}","if(view==='history')loadActivityLogs();if(view==='calendar')gymCalendar();if(view==='system')gymSystem();if(view==='trainers')document.getElementById('gymTrainerList').innerHTML=(state.facilityData?.trainers||[]).map(t=>`<div class=\"item\">${esc(t.trainer_name)}</div>`).join('');}")
+          # Refresh dependent views after a demo write; prevent stale member details.
+          s,n=re.subn(r"async function openCustomerById\(id\)\{.*?else toast\('会員情報が見つかりません。',true\);\}","async function openCustomerById(id){try{const d=await api(`/api/admin/customers?facility_code=${FACILITY}`);state.customers=d.customers||[];const c=state.customers.find(x=>x.id===id);if(c)openCustomerEditor(c);else toast('会員情報が見つかりません。',true);}catch(e){toast(e.message,true);}}",s,flags=re.S);assert n==1,n
+          rep("toast('回数券を更新しました。');await loadCustomers();","toast('回数券を更新しました。');await loadCustomers();await loadCustomerHistory(d.customer.id);await loadDashboard();")
+          rep("closeModal('bookingModal');loadDashboard();","closeModal('bookingModal');await loadDashboard();if(state.view==='reservations')await loadReservations();if(state.view==='calendar')await gymCalendar();")
+          rep("toast(`DEMO準備完了：会員${d.demo_data.customers}件・予約${d.demo_data.reservations}件`);loadDashboard();","state.customers=[];state.reservations=[];state.selectedCustomer=null;state.selectedReservation=null;state.bookingCustomer=null;toast(`DEMO準備完了：会員${d.demo_data.customers}件・予約${d.demo_data.reservations}件`);await loadDashboard();")
+          # Existing network adapter replaced completely; no live fetch retained.
+          s,n=re.subn(r'async function request\(path,opt\)\{const r=await fetch\(.*?return d;\}',"async function request(path,opt){return DEMO.request(path,opt);}",s,flags=re.S);assert n==1,n
+          rep('  </script>\n</body>',mock+'\n'+extra+'\n  </script>\n</body>')
+          css='''<style id="gym-r1-style">.gym-notice{background:#e3f5eb;color:#14573e;padding:9px 16px;font-weight:700;text-align:center;font-size:.85rem}.gym-stat{text-align:left;color:var(--text);min-width:0;overflow-wrap:anywhere;cursor:pointer}.gym-stat small{font-size:.72rem;color:#285e9f}.gym-stat:focus-visible,.gym-day:focus-visible{outline:3px solid #2563eb;outline-offset:2px}#gymBack{margin-bottom:12px}.gym-calendar-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}.gym-calendar-head h3{margin:0 auto}.gym-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}.gym-week{text-align:center;font-size:.8rem;font-weight:700}.gym-day{min-width:0;min-height:76px;padding:5px 3px;border:1px solid #cbd5e1;border-radius:8px;background:white;color:#182235;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:.82rem;line-height:1.3}.gym-day span,.gym-day small{font-size:.72rem}.gym-current{border:2px solid #2563eb}.gym-closed{background:#e5e7eb}.gym-pending{color:#b42318}.gym-system{white-space:pre-wrap;overflow-wrap:anywhere}.gym-guide-nav{margin-top:10px;border-top:1px solid #d6dfeb}@media(max-width:760px){.side{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible!important}.nav-btn{white-space:normal!important;width:100%!important;min-width:0;overflow-wrap:anywhere}.gym-day{min-height:65px;font-size:.73rem}.gym-day span,.gym-day small{font-size:.62rem}.gym-calendar{gap:2px}.gym-guide-nav{margin-top:0}}@media print{.header,.side,.gym-notice,#gymBack,.page-actions,.filters,.item-actions,.toast{display:none!important}.layout{display:block!important;padding:0}.card{break-inside:avoid}.view:not(.active){display:none!important}}</style>'''
+          rep('</head>',css+'</head>')
+          assert 'await fetch(' not in s and 'window.open(' not in s and 'workers.dev' not in s and 'src="config.js"' not in s
+          assert "connect-src 'none'" in s and "form-action 'none'" in s
+          class Parse(HTMLParser):
+           def __init__(self):super().__init__();self.ids=[];self.src=[]
+           def handle_starttag(self,tag,attrs):
+            a=dict(attrs)
+            if 'id' in a and '${' not in a['id']:self.ids.append(a['id'])
+            if 'src' in a:self.src.append(a['src'])
+          a=Parse();a.feed(s);assert len(a.ids)==len(set(a.ids));assert not a.src
+          assert all('view-'+v in a.ids for v in ['today','calendar','reservations','customers','trials','followups','inquiries','settings','history','trainers','system','guide'])
+          for i,script in enumerate(re.findall(r'<script[^>]*>(.*?)</script>',s,re.S)):
+           f=Path(f'/tmp/gym-r1-script-{i}.js');f.write_text(script);subprocess.run(['node','--check',str(f)],check=True)
+          target.write_text(s,encoding='utf-8');assert p.read_text(encoding='utf-8')==original
+          print('PASS: generated isolated dashboard, 12 views, original dashboard unchanged, JS syntax and CSP checks')
+          GYM_BUILD
+          cat > /tmp/gym-r1-test.js <<'GYM_TEST'
+          const assert=require('node:assert/strict');const fs=require('node:fs');const vm=require('node:vm');
+          const code=fs.readFileSync(process.argv[2]||'/tmp/gym_r1/mock.js','utf8');
+          const context=vm.createContext({URL,console,Intl,Date});
+          vm.runInContext(`const state={adminKey:'1234'};function todayYmd(){return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());}function addDaysYmd(y,n){const d=new Date(y+'T12:00:00+09:00');d.setUTCDate(d.getUTCDate()+n);return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);}\n${code}\nglobalThis.call=(p,o)=>DEMO.request(p,o);globalThis.key=v=>state.adminKey=v;globalThis.day=n=>addDaysYmd(todayYmd(),n);`,context);
+          const call=context.call,day=context.day;const req=(p,b,method='POST')=>call('/api/admin/'+p,{method,body:b});const read=p=>call('/api/admin/'+p);const c=id=>read('customers').customers.find(c=>c.id===id);const r=id=>read('reservations').reservations.find(r=>r.id===id);let count=0;function t(n,f){f();count++;console.log('PASS',n)}
+          t('wrong admin code',()=>{context.key('9999');assert.throws(()=>read('dashboard'));context.key('1234')});
+          t('unknown endpoint denied',()=>assert.throws(()=>read('secret')));t('outside origin denied',()=>assert.throws(()=>call('https://example.com/api/admin/dashboard')));
+          t('dashboard and fixtures',()=>assert.equal(read('dashboard').reservations.length,3));t('customer search',()=>assert.equal(read('customers?q=D001').customers.length,1));t('customer create',()=>assert.ok(req('customers/upsert',{full_name:'架空テスト',status:'trial'}).customer.id));t('customer edit',()=>assert.equal(req('customers/upsert',{customer_id:'c1',full_name:'架空更新'}).customer.full_name,'架空更新'));t('ticket +1',()=>assert.equal(req('customers/tickets',{customer_id:'c1',change_amount:1}).customer.ticket_remaining,5));t('negative ticket refused',()=>assert.throws(()=>req('customers/tickets',{customer_id:'c1',change_amount:-99})));t('ticket history',()=>assert.equal(read('customers/c1/ticket-ledger').ticket_ledger.length,1));
+          t('requested to confirmed',()=>{req('reservations/status',{reservation_id:'r2',status:'confirmed'});assert.equal(r('r2').status,'confirmed')});t('confirmed to arrived',()=>{req('reservations/status',{reservation_id:'r1',status:'arrived'});assert.equal(r('r1').status,'arrived')});t('arrived to in_session',()=>{req('reservations/status',{reservation_id:'r1',status:'in_session'});assert.equal(r('r1').status,'in_session')});t('invalid status rejected',()=>assert.throws(()=>req('reservations/status',{reservation_id:'r1',status:'confirmed'})));t('draft record',()=>{req('session-records/upsert',{reservation_id:'r1',training_summary:'架空の下書き'});assert.equal(read('session-records?reservation_id=r1').session_records[0].record_status,'draft')});t('empty completion rejected',()=>assert.throws(()=>req('sessions/complete',{reservation_id:'r1',training_summary:''})));t('complete decrements once',()=>{assert.equal(req('sessions/complete',{reservation_id:'r1',training_summary:'架空トレーニング'}).idempotent,false);assert.equal(c('c1').ticket_remaining,4);assert.equal(r('r1').status,'completed')});t('duplicate completion idempotent',()=>{assert.equal(req('sessions/complete',{reservation_id:'r1',training_summary:'架空更新'}).idempotent,true);assert.equal(c('c1').ticket_remaining,4)});t('session history',()=>assert.equal(read('customers/c1/session-records').session_records.length,1));
+          t('trial decision',()=>{req('trial-decisions',{customer_id:'c2',decision:'considering',next_follow_on:day(2)});assert.equal(c('c2').status,'continuation')});t('admission',()=>{req('customers/admit',{customer_id:'c2',plan_code:'p8',started_on:day(0)});assert.equal(c('c2').status,'member');assert.equal(c('c2').ticket_remaining,8)});t('duplicate admission idempotent',()=>{assert.equal(req('customers/admit',{customer_id:'c2',plan_code:'p8',started_on:day(0)}).idempotent,true);assert.equal(c('c2').ticket_remaining,8)});t('membership history',()=>assert.equal(read('customers/c2/memberships').memberships.length,1));t('plan save',()=>{req('plans/upsert',{plan_code:'p4',plan_name:'架空4回',included_sessions:4,validity_days:30,is_active:true});assert.equal(read('plans').plans.length,2)});
+          t('LINE copy only',()=>{const f=read('follow-ups');assert.equal(f.automatic_line_send,false);assert.equal(f.message_delivery,'copy_only')});t('snooze',()=>{req('follow-ups/action',{customer_id:'c3',action:'snooze_3'});assert.ok(!read('follow-ups').follow_ups.some(x=>x.customer.id==='c3'))});t('inquiry status',()=>{req('inquiries/status',{inquiry_id:'i1',status:'closed'});assert.equal(read('inquiries').inquiries[0].status,'closed')});
+          const settings=read('settings').settings;
+          t('past special closure rejected',()=>assert.throws(()=>req('settings',{...settings,special_closed_dates:[day(-1)]},'PATCH')));t('settings save',()=>{req('settings',{...settings,weekly_closed_days:[],special_closed_dates:[day(3)]},'PATCH');assert.equal(read('settings').settings.special_closed_dates[0],day(3))});
+          const avail=d=>call('/api/public/availability?service_code=training&date='+d).slots;
+          t('past reservation blocked',()=>assert.equal(avail(day(-1)).length,0));t('closed date blocked',()=>assert.equal(avail(day(3)).length,0));t('30min grid',()=>{assert.ok(avail(day(2)).length>0);assert.ok(avail(day(2)).every(s=>/:00$|:30$/.test(s.time)))});const slot=avail(day(2)).find(s=>s.available);
+          t('reservation creation',()=>{req('reservations',{customer_id:'c1',service_code:'training',trainer_code:'t1',start_at:slot.start_at});assert.ok(read('reservations').reservations.some(r=>r.start_at===slot.start_at))});t('duplicate slot rejected',()=>assert.throws(()=>req('reservations',{customer_id:'c1',service_code:'training',trainer_code:'t1',start_at:slot.start_at})));t('off-grid reservation rejected',()=>assert.throws(()=>req('reservations',{customer_id:'c1',service_code:'training',trainer_code:'t1',start_at:day(2)+'T12:15:00+09:00'})));t('audit log',()=>assert.ok(read('activity-logs').activity_logs.length>0));t('local reset',()=>{req('demo-prepare',{});assert.equal(read('customers').customers.length,4);assert.equal(c('c1').ticket_remaining,4)});console.log(`PASS ${count}/${count} isolated mock checks`);
+          GYM_TEST
+          cat > /tmp/gym-r1-browser.py <<'GYM_BROWSER'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          import re
+          checks=0
+          def check(value,label):
+           global checks
+           assert value,label
+           checks+=1
+           print('PASS',label,flush=True)
+          url=Path('dashboard-demo.html').resolve().as_uri()
+          with sync_playwright() as p:
+           browser=p.chromium.launch(headless=True)
+           page=browser.new_page(viewport={'width':1440,'height':900})
+           errors=[];external=[]
+           page.on('pageerror',lambda e:errors.append(str(e)))
+           page.on('request',lambda r:external.append(r.url) if r.url.startswith(('http:','https:')) else None)
+           page.goto(url)
+           page.locator('#adminCode').fill('9999');page.locator('#loginButton').click()
+           check(page.locator('#loginGate').is_visible(),'incorrect code rejected')
+           page.locator('#adminCode').fill('1234');page.locator('#loginButton').click();page.locator('#app').wait_for(state='visible')
+           check(page.locator('#view-today').is_visible(),'owner login')
+           page.wait_for_function("document.getElementById('countReservations').textContent !== '-'")
+           for id,view in [('countReservations','reservations'),('countPending','reservations'),('countInquiries','inquiries'),('countFollow','followups'),('countLowTickets','followups')]:
+            page.locator('#'+id).click();page.locator('#view-'+view).wait_for(state='visible');check(True,'card '+id+' opens '+view)
+            page.locator('#gymBack').click();page.locator('#view-today').wait_for(state='visible');check(True,'return from '+id)
+           page.locator('[data-view="calendar"]').click();page.locator('.gym-day').first.wait_for();check(page.locator('.gym-day').count()>=28,'calendar month')
+           page.locator('.gym-day').first.click();page.locator('#view-reservations').wait_for(state='visible');check(page.locator('#reservationFrom').input_value()==page.locator('#reservationTo').input_value(),'calendar day filter')
+           page.locator('#gymBack').click();page.locator('#view-calendar').wait_for(state='visible');check(True,'return to calendar')
+           for view in ['customers','trials','followups','inquiries','settings','history','trainers','system','guide']:
+            page.locator(f'[data-view="{view}"]').click();page.locator('#view-'+view).wait_for(state='visible');check(True,'nav '+view)
+           page.locator('[data-view="system"]').click();page.wait_for_function("document.getElementById('gymSystemResult').textContent.includes('模擬API：OK')");check(True,'mock system check')
+           page.locator('[data-view="today"]').click();page.wait_for_timeout(150)
+           for width in [1440,768,390,360]:
+            page.set_viewport_size({'width':width,'height':900});page.wait_for_timeout(150)
+            check(page.evaluate('document.documentElement.scrollWidth <= innerWidth + 3'),f'no horizontal page overflow {width}')
+            page.locator('[data-view="calendar"]').click();page.locator('.gym-day').first.wait_for();check(page.evaluate('document.documentElement.scrollWidth <= innerWidth + 3'),f'calendar width {width}')
+            page.locator('[data-view="today"]').click()
+           page.set_viewport_size({'width':1440,'height':900})
+           page.goto(url+'?view=trials');page.locator('#adminCode').fill('1234');page.locator('#loginButton').click();page.locator('#view-trials').wait_for(state='visible');check(True,'direct entry trials')
+           page.locator('button').filter(has_text='ログアウト').first.click();page.locator('#loginGate').wait_for(state='visible');check(True,'logout')
+           check(not errors,'no unhandled browser errors '+str(errors));check(not external,'no external network requests '+str(external))
+           browser.close()
+          print(f'PASS {checks}/{checks} browser checks',flush=True)
+          GYM_BROWSER
+          python3 /tmp/gym-r1-build.py
+          node /tmp/gym-r1-test.js /tmp/gym-r1-mock.js
+      - name: Browser QA before commit (isolated files only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          python3 /tmp/gym-r1-browser.py
+      - name: Commit verified isolated demo only
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          git add -- dashboard-demo.html
+          git diff --cached --check
+          test "$(git diff --cached --name-only)" = 'dashboard-demo.html'
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" || { echo 'Concurrent change detected. Stop without overwrite.'; exit 1; }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'GYM R1: isolated owner demo with calendar and retained business flows'
+          git push origin HEAD:main
+      - name: Request Pages publication (verify separately)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST repos/${{ github.repository }}/pages/builds || echo 'Pages publication must be verified separately'
